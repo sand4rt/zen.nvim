@@ -4,6 +4,7 @@
 --- @class Integration
 --- @field filetype Filetype
 --- @field min_width? number
+--- @field height? number
 --- @field replace? boolean
 
 --- @class Config
@@ -80,6 +81,23 @@ local function get_min_width(position, filetype)
 		end
 	end
 	return wildcard_width or 0
+end
+
+---@param position "top" | "bottom"
+---@param filetype string
+---@return number?
+local function get_height(position, filetype)
+	local wildcard_height
+	for _, integration in ipairs(opts[position]) do
+		if type(integration) == "table" and integration.height then
+			if integration.filetype == "*" then
+				wildcard_height = integration.height
+			elseif is_filetype(filetype, integration.filetype) then
+				return integration.height
+			end
+		end
+	end
+	return wildcard_height
 end
 
 --- A window is either a zen padding window, a configured integration, or main.
@@ -976,6 +994,21 @@ local function reconcile()
 				for k, size in ipairs(distribute(room, ones, ones)) do
 					heights[sharing[k]] = size
 				end
+			end
+		end
+		-- a band that just opened starts at its configured `height`
+		local opened = {}
+		for _, band in ipairs(prev and prev.stacks[position] or {}) do
+			opened[band.key] = false
+		end
+		for i, band in ipairs(stack) do
+			if opened[band.key] == nil then
+				local height
+				for _, win in ipairs(band.wins) do
+					local h = get_height(position, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
+					height = h and math.max(height or 0, h) or height
+				end
+				heights[i] = height or heights[i]
 			end
 		end
 		for i, band in ipairs(stack) do
