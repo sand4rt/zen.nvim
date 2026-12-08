@@ -586,3 +586,136 @@ describe("min_width", function()
 		})
 	end)
 end)
+
+local height_child = MiniTest.new_child_neovim()
+
+describe("height", function()
+	before_each(function()
+		height_child.restart({ "-u", "tests/scripts/init_with_zen_height.lua" })
+	end)
+
+	teardown(height_child.stop)
+
+	local function main_row(height)
+		return {
+			type = "row",
+			children = {
+				{ type = "leaf", filetype = "zen-left", buftype = "nofile", width = 46, height = height },
+				{ type = "leaf", filetype = "", buftype = "", width = 146, height = height },
+				{ type = "leaf", filetype = "zen-right", buftype = "nofile", width = 46, height = height },
+			},
+		}
+	end
+
+	it("fugitive uses the top wildcard height", function()
+		height_child.lua([[
+			local tmpdir = vim.fn.tempname()
+			vim.fn.mkdir(tmpdir, "p")
+			vim.fn.system({ "git", "init", tmpdir })
+			vim.cmd("cd " .. tmpdir)
+		]])
+		height_child.cmd("Git")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				{ type = "leaf", filetype = "fugitive", buftype = "nowrite", width = 240, height = 10 },
+				main_row(39),
+			},
+		})
+	end)
+
+	it("trouble uses the bottom wildcard height", function()
+		height_child.cmd("Trouble diagnostics")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(29),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 20 },
+			},
+		})
+	end)
+
+	it("integration with its own height should override the wildcard default", function()
+		height_child.lua([[
+			require("zen").setup({
+				bottom = { { filetype = "*", height = 20 }, { filetype = { "qf", "trouble" }, height = 5 } },
+			})
+		]])
+		height_child.cmd("Trouble diagnostics")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(44),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 5 },
+			},
+		})
+	end)
+
+	it("ordinary splits are not resized", function()
+		height_child.cmd("new")
+
+		Helpers.expect.layout(height_child, {
+			type = "row",
+			children = {
+				{ type = "leaf", filetype = "zen-left", buftype = "nofile", width = 46, height = 50 },
+				{
+					type = "col",
+					children = {
+						{ type = "leaf", filetype = "", buftype = "", width = 146, height = 25 },
+						{ type = "leaf", filetype = "", buftype = "", width = 146, height = 24 },
+					},
+				},
+				{ type = "leaf", filetype = "zen-right", buftype = "nofile", width = 46, height = 50 },
+			},
+		})
+	end)
+
+	it("keeps a manual resize", function()
+		height_child.cmd("Trouble diagnostics")
+		height_child.cmd("wincmd b")
+		height_child.cmd("resize 8")
+		height_child.cmd("doautocmd WinResized")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(41),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 8 },
+			},
+		})
+	end)
+
+	it("keeps a manual resize after the screen was too narrow for padding", function()
+		height_child.cmd("Trouble diagnostics")
+		height_child.cmd("wincmd b")
+		height_child.cmd("resize 8")
+		height_child.cmd("doautocmd WinResized")
+		height_child.cmd("set columns=140")
+		height_child.cmd("set columns=240")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(41),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 8 },
+			},
+		})
+	end)
+
+	it("toggling a second band restores the first band's height", function()
+		height_child.cmd("Trouble diagnostics")
+		height_child.cmd("copen")
+		height_child.cmd("cclose")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(29),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 20 },
+			},
+		})
+	end)
+end)

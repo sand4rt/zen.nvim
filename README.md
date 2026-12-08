@@ -56,8 +56,9 @@ return {
       { filetype = { "dapui_watches", "dapui_scopes", "dapui_stacks", "dapui_breakpoints" } },
     },
     bottom = {
+      { filetype = "*", height = 20 }, -- target rows for each window when it opens
       { filetype = "dap-repl" },
-      { filetype = "qf" },
+      { filetype = "qf", height = 10 },
       { filetype = "trouble" },
       { filetype = "noice" }, -- noice opens large notifications in a buffer
     },
@@ -109,8 +110,9 @@ vim.ui.zen-nvim.setupOpts = {
     { filetype = [ "dapui_watches" "dapui_scopes" "dapui_stacks" "dapui_breakpoints" ]; }
   ];
   bottom = [
+    { filetype = "*"; height = 20; }
     { filetype = "dap-repl"; }
-    { filetype = "qf"; }
+    { filetype = "qf"; height = 10; }
     { filetype = "trouble"; }
     { filetype = "noice"; }
   ];

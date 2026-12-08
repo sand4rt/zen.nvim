@@ -4,6 +4,7 @@
 --- @class Integration
 --- @field filetype Filetype
 --- @field min_width? number
+--- @field height? number
 --- @field replace? boolean
 
 --- @class Config
@@ -80,6 +81,23 @@ local function get_min_width(position, filetype)
 		end
 	end
 	return wildcard_width or 0
+end
+
+---@param position "top" | "bottom"
+---@param filetype string
+---@return number?
+local function get_height(position, filetype)
+	local wildcard_height
+	for _, integration in ipairs(opts[position]) do
+		if type(integration) == "table" and integration.height then
+			if integration.filetype == "*" then
+				wildcard_height = integration.height
+			elseif is_filetype(filetype, integration.filetype) then
+				return integration.height
+			end
+		end
+	end
+	return wildcard_height
 end
 
 --- A window is either a zen padding window, a configured integration, or main.
@@ -499,6 +517,10 @@ end
 
 ---@type table<number, TabState>
 local last = {}
+-- band keys open in each tab, kept while padding is off; true for a band
+-- sized by its configured `height`, whose rows come from and go back to main
+---@type table<number, table<string, boolean>>
+local present = {}
 local updating = false
 -- set when a window opened or closed, which a layout looking the same may hide,
 -- or on `VimResized`: the sizes Neovim spread over the new screen are replaced
@@ -850,9 +872,25 @@ local function reconcile()
 			last[other] = nil
 		end
 	end
+	for other in pairs(present) do
+		if not vim.api.nvim_tabpage_is_valid(other) then
+			present[other] = nil
+		end
+	end
 
 	local current = vim.api.nvim_get_current_win()
 	local tree = vim.fn.winlayout()
+
+	-- forget bands that closed while padding is off
+	local function prune_present()
+		local open = {}
+		for _, position in ipairs({ "top", "bottom" }) do
+			for _, band in ipairs(stack_bands(leaves(vim.fn.winlayout()), position)) do
+				open[band.key] = (present[tab] or {})[band.key]
+			end
+		end
+		present[tab] = open
+	end
 
 	if vim.o.columns <= main_width then
 		for _, win in ipairs(leaves(tree)) do
@@ -861,11 +899,13 @@ local function reconcile()
 			end
 		end
 		last[tab] = nil
+		prune_present()
 		return
 	end
 	local main = prune_layout(tree, is_main)
 	if not main then
 		last[tab] = nil
+		prune_present()
 		return
 	end
 	local prev = last[tab]
@@ -937,40 +977,73 @@ local function reconcile()
 	-- windows above did so again. The sizes of the last pass are the ones the
 	-- user saw: windows and frames that are still there get those back.
 	local stacks = {}
+	local was_present, now_present = present[tab] or {}, {}
 	for _, position in ipairs({ "top", "bottom" }) do
 		local stack = bands[position]
-		local before = changed and prev and prev.stacks[position] or {}
-		local known, total = {}, #before - #stack
-		for _, band in ipairs(before) do
+		-- a band that just opened starts at its configured `height`
+		local wanted = {}
+		for i, band in ipairs(stack) do
+			if was_present[band.key] == nil then
+				for _, win in ipairs(band.wins) do
+					local h = get_height(position, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
+					wanted[i] = h and math.max(wanted[i] or 0, h) or wanted[i]
+				end
+				now_present[band.key] = wanted[i] ~= nil
+			else
+				now_present[band.key] = was_present[band.key]
+			end
+		end
+		-- bands sized by `height` take their rows from main and give them back
+		-- when they close, so they stay out of sharing the stack's rows below
+		local shared = {}
+		for i, band in ipairs(stack) do
+			if not now_present[band.key] then
+				table.insert(shared, i)
+			end
+		end
+		local known, before = {}, {}
+		for _, band in ipairs(changed and prev and prev.stacks[position] or {}) do
 			known[band.key] = band.height
+			if not was_present[band.key] then
+				table.insert(before, band)
+			end
+		end
+		local total = #before - #shared
+		for _, band in ipairs(before) do
 			total = total + band.height
 		end
 		local heights, survivors, new = {}, 0, {}
 		for i, band in ipairs(stack) do
 			if known[band.key] then
 				heights[i] = known[band.key]
-				survivors = survivors + heights[i]
+				if not now_present[band.key] then
+					survivors = survivors + heights[i]
+				end
+			elseif wanted[i] then
+				heights[i] = wanted[i]
 			else
 				heights[i] = 0
 				for _, win in ipairs(band.wins) do
 					heights[i] = math.max(heights[i], (pre[win] or sizes_of({ win })[win]).height)
 				end
-				table.insert(new, i)
+				if not now_present[band.key] then
+					table.insert(new, i)
+				end
 			end
 		end
 		-- a stack keeps its height as bands leave or join it: the rows of a
 		-- closed band go to the one nearest to main, a band replacing one gets
 		-- the rows it left, and one joining gets an equal share. A band of an
 		-- entry stays as long as any of its windows does.
-		if #before > 0 and #stack > 0 then
+		if #before > 0 and #shared > 0 then
 			if #new == 0 then
-				local boundary = position == "top" and #stack or 1
+				local boundary = position == "top" and shared[#shared] or shared[1]
 				heights[boundary] = heights[boundary] + total - survivors
 			else
-				local gone = #before - (#stack - #new)
+				local gone = #before - (#shared - #new)
 				local sharing, room = new, total - survivors
 				if gone == 0 or room < #new then
-					sharing, room = vim.fn.range(1, #stack), total
+					sharing, room = shared, total
 				end
 				local ones = vim.fn["repeat"]({ 1 }, #sharing)
 				for k, size in ipairs(distribute(room, ones, ones)) do
@@ -984,6 +1057,7 @@ local function reconcile()
 			end
 		end
 	end
+	present[tab] = now_present
 	local now = sizes_of(wins)
 	local extents = geometry(tree)
 	local ops = {}
