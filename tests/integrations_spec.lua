@@ -687,4 +687,35 @@ describe("height", function()
 			},
 		})
 	end)
+
+	it("keeps a manual resize after the screen was too narrow for padding", function()
+		height_child.cmd("Trouble diagnostics")
+		height_child.cmd("wincmd b")
+		height_child.cmd("resize 8")
+		height_child.cmd("doautocmd WinResized")
+		height_child.cmd("set columns=140")
+		height_child.cmd("set columns=240")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(41),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 8 },
+			},
+		})
+	end)
+
+	it("toggling a second band restores the first band's height", function()
+		height_child.cmd("Trouble diagnostics")
+		height_child.cmd("copen")
+		height_child.cmd("cclose")
+
+		Helpers.expect.layout(height_child, {
+			type = "col",
+			children = {
+				main_row(29),
+				{ type = "leaf", filetype = "trouble", buftype = "nofile", width = 240, height = 20 },
+			},
+		})
+	end)
 end)

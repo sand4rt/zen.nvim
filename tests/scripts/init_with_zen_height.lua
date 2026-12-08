@@ -15,5 +15,6 @@ require("zen").setup({
 	bottom = {
 		{ filetype = "*", height = 20 },
 		{ filetype = "trouble" },
+		{ filetype = "qf", replace = false },
 	},
 })
