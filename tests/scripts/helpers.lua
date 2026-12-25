@@ -93,10 +93,12 @@ function Helpers.ui(init, size)
 			local pos = 1
 			while pos <= #pending do
 				local ok, message, next_pos = pcall(unpacker, pending, pos)
-				if not ok or message == nil then
+				assert(ok, message)
+				-- a partial message is kept by the unpacker, which must not see it again
+				pos = next_pos
+				if message == nil then
 					break
 				end
-				pos = next_pos
 				if message[1] == 2 and message[2] == "redraw" then
 					for _, batch in ipairs(message[3]) do
 						local handler = handlers[batch[1]]

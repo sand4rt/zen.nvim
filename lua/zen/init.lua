@@ -1270,8 +1270,6 @@ local function setup(options)
 		return "E173: " .. message
 	end
 
-	local force_quit = vim.regex([=[\v^\s*q%[uit]!\s*$]=])
-	local forced = false
 	vim.api.nvim_create_autocmd("CmdlineLeave", {
 		group = group,
 		pattern = ":",
@@ -1281,7 +1279,6 @@ local function setup(options)
 				return
 			end
 			local cmd = vim.fn.getcmdline()
-			forced = force_quit:match_str(cmd) ~= nil
 			local quit = quit_command:match_str(cmd)
 			if not quit then
 				warned = nil
@@ -1309,7 +1306,6 @@ local function setup(options)
 	vim.api.nvim_create_autocmd("SafeState", {
 		group = group,
 		callback = function()
-			forced = false
 			if pending and vim.api.nvim_buf_is_valid(pending.buf) and vim.bo[pending.buf].bufhidden == "unload" then
 				vim.bo[pending.buf].bufhidden = pending.hidden
 			end
@@ -1359,11 +1355,6 @@ local function setup(options)
 				if hidden == "" or hidden == "hide" then
 					vim.bo[buf].bufhidden = "unload"
 				end
-			elseif not forced and vim.fn.argidx() + 1 < vim.fn.argc() then
-				vim.w.zen_quit_error = argument_warning()
-				if vim.w.zen_quit_error then
-					return
-				end
 			elseif #vim.fn.getbufinfo({ bufmodified = 1 }) > 0 then
 				for _, win in ipairs(leaves(vim.fn.winlayout())) do
 					if not is_main(win) then
@@ -1375,19 +1366,6 @@ local function setup(options)
 			quitting_tab = vim.api.nvim_get_current_tabpage()
 		end,
 		desc = "Let `:q` on the last main window quit, with or without side windows.",
-	})
-	-- An error from a Lua callback alone doesn't abort an interactive :quit.
-	vim.api.nvim_create_autocmd("QuitPre", {
-		group = group,
-		command = [[
-			if exists('w:zen_quit_error')
-				try
-					echoerr w:zen_quit_error
-				finally
-					unlet w:zen_quit_error
-				endtry
-			endif
-		]],
 	})
 
 	vim.api.nvim_create_autocmd("WinClosed", {

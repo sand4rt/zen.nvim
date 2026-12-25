@@ -93,19 +93,19 @@ describe("quit", function()
 			Helpers.expect.equality(child.bo.modified, true)
 			Helpers.expect.equality(child.bo.bufhidden, "")
 		end)
-
-		it(string.format("warns about remaining arguments before allowing a second %s", case.name), function()
-			child.cmd("args README.md Makefile")
-			local layout = child.fn.winlayout()
-			local ok, err = pcall(case.quit)
-			Helpers.expect.equality(ok, false)
-			Helpers.expect.equality(tostring(err):find("E173: 1 more file to edit", 1, true) ~= nil, true)
-			Helpers.expect.equality(child.fn.winlayout(), layout)
-
-			pcall(case.quit)
-			Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
-		end)
 	end
+
+	it("warns about remaining arguments before allowing a second :q", function()
+		child.cmd("args README.md Makefile")
+		local layout = child.fn.winlayout()
+		local ok, err = pcall(child.type_keys, ":q<CR>")
+		Helpers.expect.equality(ok, false)
+		Helpers.expect.equality(tostring(err):find("E173: 1 more file to edit", 1, true) ~= nil, true)
+		Helpers.expect.equality(child.fn.winlayout(), layout)
+
+		pcall(child.type_keys, ":q<CR>")
+		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+	end)
 
 	it("quits immediately after visiting the last argument and going back", function()
 		child.cmd("args README.md Makefile")
@@ -119,6 +119,61 @@ describe("quit", function()
 		child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
 		pcall(child.cmd, "q!")
 		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+	end)
+
+	for _, case in ipairs({
+		{ type = "cmd", quit = "q!" },
+		{ type = "cmd", quit = "quit!" },
+		{ type = "type_keys", quit = "<Cmd>quit!<CR>" },
+		{ type = "type_keys", quit = "ZQ" },
+		-- QuitPre can't tell these from a forced quit or :qall
+		{ type = "type_keys", quit = "<Cmd>quit<CR>" },
+		{ type = "cmd", quit = "q" },
+	}) do
+		it(string.format("skips the remaining arguments warning on %s", case.quit), function()
+			child.cmd("args README.md Makefile")
+			pcall(child[case.type], case.quit)
+			Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		end)
+	end
+
+	it("does not ask about remaining arguments on :qall", function()
+		local asked = vim.fn.tempname()
+		child.cmd("args README.md Makefile")
+		child.lua(
+			[[
+				local asked = ...
+				vim.o.confirm = true
+				vim.fn.confirm = function()
+					vim.fn.writefile({}, asked)
+					return 2
+				end
+			]],
+			{ asked }
+		)
+		pcall(child.cmd, "qall")
+		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		Helpers.expect.equality(vim.fn.filereadable(asked), 0)
+	end)
+
+	it("reads a UI message that is split across stdout callbacks", function()
+		local jobstart, chansend = vim.fn.jobstart, vim.fn.chansend
+		MiniTest.finally(function()
+			vim.fn.jobstart, vim.fn.chansend = jobstart, chansend
+		end)
+		local message = vim.mpack.encode({ 2, "redraw", { { "flush", {} } } })
+		local frames
+		vim.fn.jobstart = function(_, options)
+			vim.fn.chansend = function()
+				-- NUL bytes would arrive as newlines, this message has none
+				options.on_stdout(nil, { message:sub(1, 5) })
+				options.on_stdout(nil, { message:sub(6) })
+				options.on_exit()
+			end
+			return 0
+		end
+		frames = Helpers.ui("tests/scripts/init_with_zen.lua", { width = 1, height = 0 }).frames
+		Helpers.expect.equality(#frames, 1)
 	end)
 
 	for _, case in ipairs({
