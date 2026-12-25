@@ -1235,6 +1235,43 @@ local function setup(options)
 
 	local quit_all = false
 	local quit_command = vim.regex([=[\v^\s*q%[uit]\s*$]=])
+	-- :qall skips :quit's remaining-arguments check. Remember the last
+	-- argument even when the user goes back to an earlier file.
+	local visited_last, warned
+	vim.api.nvim_create_autocmd("BufEnter", {
+		group = group,
+		callback = function()
+			warned = nil
+			local count = vim.fn.argc()
+			if count > 1 and vim.fn.argidx() == count - 1 then
+				visited_last = vim.fn.argv()
+			end
+		end,
+	})
+
+	local function argument_warning()
+		local remaining = vim.fn.argc() - vim.fn.argidx() - 1
+		if remaining <= 0 then
+			return
+		end
+		local args = vim.fn.argv()
+		if vim.deep_equal(args, visited_last) or vim.deep_equal(args, warned) then
+			warned = nil
+			return
+		end
+		local message = string.format("%d more file%s to edit", remaining, remaining == 1 and "" or "s")
+		if vim.o.confirm and vim.api.nvim_buf_get_name(0) ~= "" then
+			if vim.fn.confirm(message .. ".  Quit anyway?", "&Yes\n&No", 1) == 1 then
+				return
+			end
+		else
+			warned = args
+		end
+		return "E173: " .. message
+	end
+
+	local force_quit = vim.regex([=[\v^\s*q%[uit]!\s*$]=])
+	local forced = false
 	vim.api.nvim_create_autocmd("CmdlineLeave", {
 		group = group,
 		pattern = ":",
@@ -1244,18 +1281,41 @@ local function setup(options)
 				return
 			end
 			local cmd = vim.fn.getcmdline()
+			forced = force_quit:match_str(cmd) ~= nil
+			local quit = quit_command:match_str(cmd)
+			if not quit then
+				warned = nil
+			end
 			if wincmd_command:match_str(cmd) then
 				moved_from = vim.api.nvim_get_current_win()
-			elseif quit_command:match_str(cmd) and vim.fn.tabpagenr("$") == 1 and vim.fn.winnr("$") > 1 then
+			elseif quit and vim.fn.tabpagenr("$") == 1 and vim.fn.winnr("$") > 1 then
 				-- Let Neovim ask about unsaved changes with the entire layout intact.
 				-- Never turn :q! into :qa! (that would discard changes in other buffers).
 				local win = vim.api.nvim_get_current_win()
 				if not is_popup_window(win) and is_main(win) and count_main_windows(0) == 1 then
-					quit_all = vim.fn.setcmdline("qall") == 0
+					local warning = not vim.bo.modified and argument_warning()
+					if warning then
+						vim.fn.setcmdline("echoerr '" .. warning .. "'")
+					else
+						quit_all = vim.fn.setcmdline("qall") == 0
+					end
 				end
 			end
 		end,
 		desc = "Remember `:wincmd` moves and quit the whole layout on the last `:q`.",
+	})
+
+	local pending
+	vim.api.nvim_create_autocmd("SafeState", {
+		group = group,
+		callback = function()
+			forced = false
+			if pending and vim.api.nvim_buf_is_valid(pending.buf) and vim.bo[pending.buf].bufhidden == "unload" then
+				vim.bo[pending.buf].bufhidden = pending.hidden
+			end
+			pending = nil
+		end,
+		desc = "Restore the buffer's hiding policy after a rejected quit.",
 	})
 
 	vim.api.nvim_create_autocmd("QuitPre", {
@@ -1286,19 +1346,48 @@ local function setup(options)
 				return
 			end
 
-			-- <Cmd> and API calls bypass CmdlineLeave. When a buffer has edits,
-			-- leave the force and abandonment checks to the original command.
-			if #vim.fn.getbufinfo({ bufmodified = 1 }) > 0 then
+			if vim.fn.winnr("$") == 1 then
+				return
+			end
+
+			-- <Cmd> and API calls bypass CmdlineLeave. With pads still open,
+			-- 'hidden' would let :q hide the edits instead of checking for E37.
+			local buf = args.buf
+			if vim.bo[buf].modified then
+				local hidden = vim.bo[buf].bufhidden
+				pending = pending or { buf = buf, hidden = hidden, tick = vim.b[buf].changedtick }
+				if hidden == "" or hidden == "hide" then
+					vim.bo[buf].bufhidden = "unload"
+				end
+			elseif not forced and vim.fn.argidx() + 1 < vim.fn.argc() then
+				vim.w.zen_quit_error = argument_warning()
+				if vim.w.zen_quit_error then
+					return
+				end
+			elseif #vim.fn.getbufinfo({ bufmodified = 1 }) > 0 then
 				for _, win in ipairs(leaves(vim.fn.winlayout())) do
 					if not is_main(win) then
 						pcall(vim.api.nvim_win_close, win, false)
 					end
 				end
-			else
-				quitting_tab = vim.api.nvim_get_current_tabpage()
+				return
 			end
+			quitting_tab = vim.api.nvim_get_current_tabpage()
 		end,
 		desc = "Let `:q` on the last main window quit, with or without side windows.",
+	})
+	-- An error from a Lua callback alone doesn't abort an interactive :quit.
+	vim.api.nvim_create_autocmd("QuitPre", {
+		group = group,
+		command = [[
+			if exists('w:zen_quit_error')
+				try
+					echoerr w:zen_quit_error
+				finally
+					unlet w:zen_quit_error
+				endtry
+			endif
+		]],
 	})
 
 	vim.api.nvim_create_autocmd("WinClosed", {
@@ -1314,7 +1403,20 @@ local function setup(options)
 			-- even an explicit redraw from an exit hook sees the intact layout.
 			if tab == quitting_tab and vim.fn.tabpagenr("$") == 1 and is_main(win) then
 				quitting_tab = nil
-				vim.cmd.qall()
+				-- :q! has already approved abandoning this buffer, but WinClosed
+				-- runs before it is unloaded. Still check all other buffers.
+				local buf = vim.fn.winbufnr(win)
+				quit_all = true
+				if pending and pending.buf == buf and pending.tick == vim.b[buf].changedtick and vim.bo[buf].modified then
+					vim.bo[buf].modified = false
+					local ok, err = pcall(vim.cmd.qall)
+					vim.bo[buf].modified = true
+					if not ok then
+						error(err, 0)
+					end
+				else
+					vim.cmd.qall()
+				end
 			end
 			if vim.o.columns <= main_width then
 				return

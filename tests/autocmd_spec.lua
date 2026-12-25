@@ -55,16 +55,70 @@ describe("quit", function()
 		})
 	end)
 
-	it("keeps the same quickfix and pad windows when :q is rejected", function()
-		child.cmd("copen")
-		child.cmd("wincmd p")
+	for _, case in ipairs({
+		{
+			name = ":q",
+			quit = function()
+				return child.type_keys(":q<CR>")
+			end,
+		},
+		{
+			name = "vim.cmd",
+			quit = function()
+				return child.lua([[vim.cmd("q")]])
+			end,
+		},
+		{
+			name = "<Cmd>",
+			quit = function()
+				return child.type_keys("<Cmd>quit<CR>")
+			end,
+		},
+	}) do
+		it(string.format("keeps the same quickfix and pad windows when %s is rejected", case.name), function()
+			child.cmd("copen")
+			child.cmd("wincmd p")
+			child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+			local layout = child.fn.winlayout()
+			local quickfix = child.fn.getqflist({ winid = 0 }).winid
+			Helpers.expect.equality(quickfix ~= 0, true)
+
+			local ok, err = pcall(case.quit)
+			Helpers.expect.equality(ok, false)
+			Helpers.expect.equality(tostring(err):find("No write since last change", 1, true) ~= nil, true)
+			Helpers.expect.equality({ layout = child.fn.winlayout(), quickfix = child.fn.getqflist({ winid = 0 }).winid }, {
+				layout = layout,
+				quickfix = quickfix,
+			})
+			Helpers.expect.equality(child.bo.modified, true)
+			Helpers.expect.equality(child.bo.bufhidden, "")
+		end)
+
+		it(string.format("warns about remaining arguments before allowing a second %s", case.name), function()
+			child.cmd("args README.md Makefile")
+			local layout = child.fn.winlayout()
+			local ok, err = pcall(case.quit)
+			Helpers.expect.equality(ok, false)
+			Helpers.expect.equality(tostring(err):find("E173: 1 more file to edit", 1, true) ~= nil, true)
+			Helpers.expect.equality(child.fn.winlayout(), layout)
+
+			pcall(case.quit)
+			Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		end)
+	end
+
+	it("quits immediately after visiting the last argument and going back", function()
+		child.cmd("args README.md Makefile")
+		child.cmd("last")
+		child.cmd("first")
+		pcall(child.type_keys, ":q<CR>")
+		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+	end)
+
+	it("allows a forced quit of the modified main buffer", function()
 		child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
-		local layout = child.fn.winlayout()
-		local ok, err = pcall(child.type_keys, ":q<CR>")
-		Helpers.expect.equality(ok, false)
-		Helpers.expect.equality(tostring(err):find("No write since last change", 1, true) ~= nil, true)
-		Helpers.expect.equality(child.fn.winlayout(), layout)
-		Helpers.expect.equality(child.bo.modified, true)
+		pcall(child.cmd, "q!")
+		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
 	end)
 
 	for _, case in ipairs({
@@ -75,6 +129,13 @@ describe("quit", function()
 			quit = ":q<CR>",
 		},
 		{ name = "a bottom integration", open = "<Cmd>copen<CR>", shown = "[Quickfix List]", quit = "<Cmd>quit<CR>" },
+		{
+			name = "an unvisited argument",
+			open = "<Cmd>args README.md Makefile | copen<CR>",
+			shown = "[Quickfix List]",
+			quit = ":q<CR>",
+			warning = "E173:",
+		},
 	}) do
 		it(string.format("quits without redrawing the layout with %s open", case.name), function()
 			local ui = Helpers.ui("tests/scripts/init_with_zen.lua", { width = 240, height = 52 })
@@ -92,6 +153,10 @@ describe("quit", function()
 			local count = #ui.frames
 
 			ui.input(case.quit)
+			if case.warning then
+				ui.wait_for(case.warning)
+				ui.input(case.quit)
+			end
 
 			vim.wait(5000, function()
 				return ui.exited
