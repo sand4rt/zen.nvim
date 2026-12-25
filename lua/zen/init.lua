@@ -1234,7 +1234,14 @@ local function setup(options)
 	end, vim.api.nvim_create_namespace("zen.nvim"))
 
 	local quit_all = false
-	local quit_command = vim.regex([=[\v^\s*q%[uit]\s*$]=])
+	local function is_quit_command(cmd)
+		local ok, parsed = pcall(vim.api.nvim_parse_cmd, cmd, {})
+		return ok
+			and parsed.cmd == "quit"
+			and not parsed.bang
+			and (parsed.range == nil or #parsed.range == 0)
+			and parsed.nextcmd == ""
+	end
 	-- :qall skips :quit's remaining-arguments check. Remember the last
 	-- argument even when the user goes back to an earlier file.
 	local visited_last, warned
@@ -1279,7 +1286,7 @@ local function setup(options)
 				return
 			end
 			local cmd = vim.fn.getcmdline()
-			local quit = quit_command:match_str(cmd)
+			local quit = is_quit_command(cmd)
 			if not quit then
 				warned = nil
 			end
@@ -1349,7 +1356,10 @@ local function setup(options)
 			-- <Cmd> and API calls bypass CmdlineLeave. With pads still open,
 			-- 'hidden' would let :q hide the edits instead of checking for E37.
 			local buf = args.buf
-			if vim.bo[buf].modified then
+			if vim.bo[buf].modified and #vim.fn.win_findbuf(buf) > 1 then
+				-- another window keeps the edits, so :q only closes this one
+				return
+			elseif vim.bo[buf].modified then
 				local hidden = vim.bo[buf].bufhidden
 				pending = pending or { buf = buf, hidden = hidden, tick = vim.b[buf].changedtick }
 				if hidden == "" or hidden == "hide" then
@@ -1385,7 +1395,13 @@ local function setup(options)
 				-- runs before it is unloaded. Still check all other buffers.
 				local buf = vim.fn.winbufnr(win)
 				quit_all = true
-				if pending and pending.buf == buf and pending.tick == vim.b[buf].changedtick and vim.bo[buf].modified then
+				if
+					pending
+					and pending.buf == buf
+					and pending.tick == vim.b[buf].changedtick
+					and vim.bo[buf].modified
+					and #vim.fn.win_findbuf(buf) == 1
+				then
 					vim.bo[buf].modified = false
 					local ok, err = pcall(vim.cmd.qall)
 					vim.bo[buf].modified = true

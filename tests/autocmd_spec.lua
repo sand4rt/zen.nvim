@@ -7,6 +7,12 @@ end)
 
 teardown(child.stop)
 
+local function expect_exited()
+	-- -3 means the job already exited and was cleaned up
+	local code = vim.fn.jobwait({ child.job.id }, 1000)[1]
+	Helpers.expect.equality(code == 0 or code == -3, true)
+end
+
 describe("quit", function()
 	it("closes zen side buffers on last main quit", function()
 		Helpers.expect.layout(child, {
@@ -104,21 +110,41 @@ describe("quit", function()
 		Helpers.expect.equality(child.fn.winlayout(), layout)
 
 		pcall(child.type_keys, ":q<CR>")
-		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		expect_exited()
 	end)
+
+	it("keeps the edits when the modified main buffer is also shown in a float", function()
+		child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+		child.api.nvim_open_win(0, false, { relative = "editor", row = 1, col = 1, width = 10, height = 1 })
+
+		pcall(child.type_keys, "<Cmd>quit<CR>")
+
+		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 500)[1], -1)
+		Helpers.expect.equality(child.api.nvim_buf_get_lines(1, 0, -1, false), { "unsaved" })
+		Helpers.expect.equality(child.api.nvim_get_option_value("modified", { buf = 1 }), true)
+	end)
+
+	for _, quit in ipairs({ ":silent quit<CR>", ':q " comment<CR>' }) do
+		it(string.format("warns about remaining arguments on %s", quit), function()
+			child.cmd("args README.md Makefile")
+			local ok, err = pcall(child.type_keys, quit)
+			Helpers.expect.equality(ok, false)
+			Helpers.expect.equality(tostring(err):find("E173: 1 more file to edit", 1, true) ~= nil, true)
+		end)
+	end
 
 	it("quits immediately after visiting the last argument and going back", function()
 		child.cmd("args README.md Makefile")
 		child.cmd("last")
 		child.cmd("first")
 		pcall(child.type_keys, ":q<CR>")
-		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		expect_exited()
 	end)
 
 	it("allows a forced quit of the modified main buffer", function()
 		child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
 		pcall(child.cmd, "q!")
-		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		expect_exited()
 	end)
 
 	for _, case in ipairs({
@@ -133,7 +159,7 @@ describe("quit", function()
 		it(string.format("skips the remaining arguments warning on %s", case.quit), function()
 			child.cmd("args README.md Makefile")
 			pcall(child[case.type], case.quit)
-			Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+			expect_exited()
 		end)
 	end
 
@@ -152,7 +178,7 @@ describe("quit", function()
 			{ asked }
 		)
 		pcall(child.cmd, "qall")
-		Helpers.expect.equality(vim.fn.jobwait({ child.job.id }, 1000)[1], 0)
+		expect_exited()
 		Helpers.expect.equality(vim.fn.filereadable(asked), 0)
 	end)
 
