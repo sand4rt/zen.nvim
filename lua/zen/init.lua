@@ -430,7 +430,7 @@ end
 ---@param filetype Filetype
 local function close(filetype)
 	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-		if is_filetype(vim.bo[vim.api.nvim_win_get_buf(win)].filetype, filetype) then
+		if not is_popup_window(win) and is_filetype(vim.bo[vim.api.nvim_win_get_buf(win)].filetype, filetype) then
 			pcall(vim.api.nvim_win_close, win, false)
 		end
 	end
@@ -1233,20 +1233,107 @@ local function setup(options)
 		wincmd_pending = key == "\23" and vim.api.nvim_get_mode().mode == "n"
 	end, vim.api.nvim_create_namespace("zen.nvim"))
 
+	local quit_all = false
+	local function is_quit_command(cmd)
+		local ok, parsed = pcall(vim.api.nvim_parse_cmd, cmd, {})
+		return ok
+			and parsed.cmd == "quit"
+			and not parsed.bang
+			and (parsed.range == nil or #parsed.range == 0)
+			and parsed.nextcmd == ""
+	end
+	-- :qall skips :quit's remaining-arguments check. Remember the last
+	-- argument even when the user goes back to an earlier file.
+	local visited_last, warned
+	vim.api.nvim_create_autocmd("BufEnter", {
+		group = group,
+		callback = function()
+			warned = nil
+			local count = vim.fn.argc()
+			if count > 1 and vim.fn.argidx() == count - 1 then
+				visited_last = vim.fn.argv()
+			end
+		end,
+	})
+
+	local function argument_warning(confirm)
+		local remaining = vim.fn.argc() - vim.fn.argidx() - 1
+		if remaining <= 0 then
+			return
+		end
+		local args = vim.fn.argv()
+		if vim.deep_equal(args, visited_last) or vim.deep_equal(args, warned) then
+			warned = nil
+			return
+		end
+		local message = string.format("%d more file%s to edit", remaining, remaining == 1 and "" or "s")
+		if (confirm or vim.o.confirm) and vim.api.nvim_buf_get_name(0) ~= "" then
+			if vim.fn.confirm(message .. ".  Quit anyway?", "&Yes\n&No", 1) == 1 then
+				return
+			end
+		else
+			warned = args
+		end
+		return "E173: " .. message
+	end
+
 	vim.api.nvim_create_autocmd("CmdlineLeave", {
 		group = group,
 		pattern = ":",
 		callback = function()
-			if not vim.v.event.abort and wincmd_command:match_str(vim.fn.getcmdline()) then
+			quit_all = false
+			if vim.v.event.abort then
+				return
+			end
+			local cmd = vim.fn.getcmdline()
+			local quit = is_quit_command(cmd)
+			if not quit then
+				warned = nil
+			end
+			if wincmd_command:match_str(cmd) then
 				moved_from = vim.api.nvim_get_current_win()
+			elseif quit and vim.fn.tabpagenr("$") == 1 and vim.fn.winnr("$") > 1 then
+				-- Let Neovim ask about unsaved changes with the entire layout intact.
+				-- Never turn :q! into :qa! (that would discard changes in other buffers).
+				local win = vim.api.nvim_get_current_win()
+				if not is_popup_window(win) and is_main(win) and count_main_windows(0) == 1 then
+					local warning = not vim.bo.modified and argument_warning(vim.api.nvim_parse_cmd(cmd, {}).mods.confirm)
+					-- swap only the command name, so modifiers like :confirm and :silent! still apply
+					local function rewrite(command)
+						return vim.fn.setcmdline(vim.fn.substitute(cmd, [=[\v<q%[uit]>\s*(".*)?$]=], command, "")) == 0
+					end
+					if warning then
+						rewrite("echoerr '" .. warning .. "'")
+					else
+						quit_all = rewrite("qall")
+					end
+				end
 			end
 		end,
-		desc = "Remember `:wincmd` moves so integrations moved in place get their size back.",
+		desc = "Remember `:wincmd` moves and quit the whole layout on the last `:q`.",
+	})
+
+	local pending
+	vim.api.nvim_create_autocmd("SafeState", {
+		group = group,
+		callback = function()
+			-- QuitPre doesn't reset it when :noautocmd suppressed it
+			quit_all = false
+			if pending and vim.api.nvim_buf_is_valid(pending.buf) and vim.bo[pending.buf].bufhidden == "unload" then
+				vim.bo[pending.buf].bufhidden = pending.hidden
+			end
+			pending = nil
+		end,
+		desc = "Restore the buffer's hiding policy after a rejected quit.",
 	})
 
 	vim.api.nvim_create_autocmd("QuitPre", {
 		group = group,
 		callback = function(args)
+			if quit_all then
+				quit_all = false
+				return
+			end
 			if is_popup_window(vim.api.nvim_get_current_win()) or is_buff_integration(args.buf) then
 				return
 			end
@@ -1255,61 +1342,85 @@ local function setup(options)
 				return
 			end
 
-			for _, position in ipairs(positions) do
-				for _, integration in ipairs(opts[position]) do
-					if type(integration) == "table" then
-						close(integration.filetype)
+			if vim.fn.tabpagenr("$") > 1 then
+				for _, position in ipairs(positions) do
+					for _, integration in ipairs(opts[position]) do
+						if type(integration) == "table" then
+							close(integration.filetype)
+						end
 					end
 				end
-			end
-
-			if vim.fn.tabpagenr("$") > 1 then
 				-- `:q` only closes this tab's main window, the tab goes with it
 				quitting_tab = vim.api.nvim_get_current_tabpage()
 				return
 			end
 
-			-- `only_one_window()` ignores help windows: marked as help, the pads stay
-			-- visible while `:q` treats the main window as the last one
-			local buftypes = {}
-			for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-				local buf = vim.api.nvim_win_get_buf(win)
-				-- already help while an earlier aborted quit waits to reset it
-				if classify(win) == "pad" and vim.bo[buf].buftype ~= "help" then
-					buftypes[buf] = vim.bo[buf].buftype
-					vim.bo[buf].buftype = "help"
-				end
+			if vim.fn.winnr("$") == 1 then
+				return
 			end
-			-- `QuitPre` fires before Neovim checks for unsaved changes, so the quit can
-			-- still be aborted (E37 or a cancelled `confirm`). `SafeState` only comes
-			-- back once that is settled.
-			vim.api.nvim_create_autocmd("SafeState", {
-				group = group,
-				callback = function()
-					-- still waiting for the answer to a confirm dialog
-					if vim.api.nvim_get_mode().mode:sub(1, 1) == "r" then
-						return
+
+			-- <Cmd> and API calls bypass CmdlineLeave. With pads still open,
+			-- 'hidden' would let :q hide the edits instead of checking for E37.
+			local buf = args.buf
+			if vim.bo[buf].modified and #vim.fn.win_findbuf(buf) > 1 then
+				-- another window keeps the edits, so :q only closes this one
+				return
+			elseif vim.bo[buf].modified then
+				local hidden = vim.bo[buf].bufhidden
+				pending = pending or { buf = buf, hidden = hidden, tick = vim.b[buf].changedtick }
+				if hidden == "" or hidden == "hide" then
+					vim.bo[buf].bufhidden = "unload"
+				end
+			elseif #vim.fn.getbufinfo({ bufmodified = 1 }) > 0 then
+				for _, win in ipairs(leaves(vim.fn.winlayout())) do
+					if not is_main(win) then
+						pcall(vim.api.nvim_win_close, win, false)
 					end
-					for buf, buftype in pairs(buftypes) do
-						if vim.api.nvim_buf_is_valid(buf) then
-							vim.bo[buf].buftype = buftype
-						end
-					end
-					return true
-				end,
-			})
+				end
+				return
+			end
+			quitting_tab = vim.api.nvim_get_current_tabpage()
 		end,
 		desc = "Let `:q` on the last main window quit, with or without side windows.",
 	})
 
 	vim.api.nvim_create_autocmd("WinClosed", {
 		group = group,
+		nested = true,
 		callback = function(args)
 			local win = tonumber(args.match)
-			if vim.o.columns <= main_width or win == nil or not vim.api.nvim_win_is_valid(win) or is_popup_window(win) then
+			if win == nil or not vim.api.nvim_win_is_valid(win) or is_popup_window(win) then
 				return
 			end
 			local tab = vim.api.nvim_win_get_tabpage(win)
+			-- WinClosed runs before the split is removed. Finish the quit here so
+			-- even an explicit redraw from an exit hook sees the intact layout.
+			if tab == quitting_tab and vim.fn.tabpagenr("$") == 1 and is_main(win) then
+				quitting_tab = nil
+				-- :q! has already approved abandoning this buffer, but WinClosed
+				-- runs before it is unloaded. Still check all other buffers.
+				local buf = vim.fn.winbufnr(win)
+				quit_all = true
+				if
+					pending
+					and pending.buf == buf
+					and pending.tick == vim.b[buf].changedtick
+					and vim.bo[buf].modified
+					and #vim.fn.win_findbuf(buf) == 1
+				then
+					vim.bo[buf].modified = false
+					local ok, err = pcall(vim.cmd.qall)
+					vim.bo[buf].modified = true
+					if not ok then
+						error(err, 0)
+					end
+				else
+					vim.cmd.qall()
+				end
+			end
+			if vim.o.columns <= main_width then
+				return
+			end
 			relayout = relayout or tab == vim.api.nvim_get_current_tabpage()
 			-- Restore within the close so no frame is drawn without a main window.
 			if tab ~= quitting_tab and not is_buff_integration(vim.fn.winbufnr(win)) then
