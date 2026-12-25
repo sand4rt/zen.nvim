@@ -55,6 +55,55 @@ describe("quit", function()
 		})
 	end)
 
+	it("keeps the same quickfix and pad windows when :q is rejected", function()
+		child.cmd("copen")
+		child.cmd("wincmd p")
+		child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+		local layout = child.fn.winlayout()
+		local ok, err = pcall(child.type_keys, ":q<CR>")
+		Helpers.expect.equality(ok, false)
+		Helpers.expect.equality(tostring(err):find("No write since last change", 1, true) ~= nil, true)
+		Helpers.expect.equality(child.fn.winlayout(), layout)
+		Helpers.expect.equality(child.bo.modified, true)
+	end)
+
+	for _, case in ipairs({
+		{
+			name = "a left integration",
+			open = "<Cmd>lua require('fyler').open({ kind = 'split_left_most' })<CR>",
+			shown = "tests",
+			quit = ":q<CR>",
+		},
+		{ name = "a bottom integration", open = "<Cmd>copen<CR>", shown = "[Quickfix List]", quit = "<Cmd>quit<CR>" },
+	}) do
+		it(string.format("quits without redrawing the layout with %s open", case.name), function()
+			local ui = Helpers.ui("tests/scripts/init_with_zen.lua", { width = 240, height = 52 })
+			-- anything redrawing on the way out (like noice detaching its UI) shows
+			-- the windows as they are then
+			ui.input("<Cmd>call setline(1, 'main window') | set nomodified laststatus=3 | autocmd ExitPre * redraw!<CR>")
+			ui.input(case.open)
+			ui.wait_for(case.shown)
+			ui.input("<Cmd>wincmd p<CR>")
+			-- without the command line
+			local function layout(frame)
+				return vim.list_slice(frame, 1, 51)
+			end
+			local before = layout(ui.screen())
+			local count = #ui.frames
+
+			ui.input(case.quit)
+
+			vim.wait(5000, function()
+				return ui.exited
+			end, 10)
+			MiniTest.expect.equality(ui.exited, true)
+			MiniTest.expect.equality(#ui.frames > count, true)
+			for i = count + 1, #ui.frames do
+				Helpers.expect.equality(layout(ui.frames[i]), before)
+			end
+		end)
+	end
+
 	for _, config in ipairs({
 		{ name = "", init = "tests/scripts/init_with_zen.lua", height = 50 },
 		-- noice sets `cmdheight` to 0, which gives the windows an extra row
@@ -88,7 +137,7 @@ describe("quit", function()
 					return tui.lua_get("vim.v.vim_did_enter") == 1
 				end, 10)
 
-				local function expect_layout(side_buftype)
+				local function expect_layout()
 					-- mini.test refuses calls while the dialog blocks the child, but the
 					-- API still answers then
 					tui.is_blocked = function()
@@ -97,9 +146,9 @@ describe("quit", function()
 					Helpers.expect.layout(tui, {
 						type = "row",
 						children = {
-							{ type = "leaf", filetype = "zen-left", buftype = side_buftype, width = 46, height = config.height },
+							{ type = "leaf", filetype = "zen-left", buftype = "nofile", width = 46, height = config.height },
 							{ type = "leaf", filetype = "", buftype = "", width = 146, height = config.height },
-							{ type = "leaf", filetype = "zen-right", buftype = side_buftype, width = 46, height = config.height },
+							{ type = "leaf", filetype = "zen-right", buftype = "nofile", width = 46, height = config.height },
 						},
 					})
 				end
@@ -110,9 +159,7 @@ describe("quit", function()
 				tui.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
 
 				tui.type_keys(300, ":q<CR>")
-				-- the side buffers count as help while the dialog is open, so that
-				-- Neovim treats the main window as the last one
-				expect_layout("help")
+				expect_layout()
 				vim.fn.chansend(id, case.answer)
 				vim.wait(300)
 
@@ -121,7 +168,7 @@ describe("quit", function()
 				MiniTest.expect.equality(exit_code == STOPPED, case.exits)
 				MiniTest.expect.equality(vim.fn.filereadable(file) == 1, case.saved)
 				if not case.exits then
-					expect_layout("nofile")
+					expect_layout()
 				end
 			end)
 		end
