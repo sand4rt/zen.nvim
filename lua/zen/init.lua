@@ -430,7 +430,7 @@ end
 ---@param filetype Filetype
 local function close(filetype)
 	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-		if is_filetype(vim.bo[vim.api.nvim_win_get_buf(win)].filetype, filetype) then
+		if not is_popup_window(win) and is_filetype(vim.bo[vim.api.nvim_win_get_buf(win)].filetype, filetype) then
 			pcall(vim.api.nvim_win_close, win, false)
 		end
 	end
@@ -1256,7 +1256,7 @@ local function setup(options)
 		end,
 	})
 
-	local function argument_warning()
+	local function argument_warning(confirm)
 		local remaining = vim.fn.argc() - vim.fn.argidx() - 1
 		if remaining <= 0 then
 			return
@@ -1267,7 +1267,7 @@ local function setup(options)
 			return
 		end
 		local message = string.format("%d more file%s to edit", remaining, remaining == 1 and "" or "s")
-		if vim.o.confirm and vim.api.nvim_buf_get_name(0) ~= "" then
+		if (confirm or vim.o.confirm) and vim.api.nvim_buf_get_name(0) ~= "" then
 			if vim.fn.confirm(message .. ".  Quit anyway?", "&Yes\n&No", 1) == 1 then
 				return
 			end
@@ -1297,11 +1297,15 @@ local function setup(options)
 				-- Never turn :q! into :qa! (that would discard changes in other buffers).
 				local win = vim.api.nvim_get_current_win()
 				if not is_popup_window(win) and is_main(win) and count_main_windows(0) == 1 then
-					local warning = not vim.bo.modified and argument_warning()
+					local warning = not vim.bo.modified and argument_warning(vim.api.nvim_parse_cmd(cmd, {}).mods.confirm)
+					-- swap only the command name, so modifiers like :confirm and :silent! still apply
+					local function rewrite(command)
+						return vim.fn.setcmdline(vim.fn.substitute(cmd, [=[\v<q%[uit]>\s*(".*)?$]=], command, "")) == 0
+					end
 					if warning then
-						vim.fn.setcmdline("echoerr '" .. warning .. "'")
+						rewrite("echoerr '" .. warning .. "'")
 					else
-						quit_all = vim.fn.setcmdline("qall") == 0
+						quit_all = rewrite("qall")
 					end
 				end
 			end

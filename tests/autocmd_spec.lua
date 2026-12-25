@@ -124,12 +124,48 @@ describe("quit", function()
 		Helpers.expect.equality(child.api.nvim_get_option_value("modified", { buf = 1 }), true)
 	end)
 
+	it("leaves integration floats open while quitting", function()
+		local float = child.api.nvim_open_win(
+			child.api.nvim_create_buf(false, true),
+			false,
+			{ relative = "editor", row = 1, col = 1, width = 10, height = 1 }
+		)
+		child.api.nvim_set_option_value("filetype", "qf", { buf = child.api.nvim_win_get_buf(float) })
+		local out = vim.fn.tempname()
+		child.lua(
+			[[
+			local float, out = ...
+			vim.api.nvim_create_autocmd("ExitPre", {
+				callback = function() vim.fn.writefile({ tostring(vim.api.nvim_win_is_valid(float)) }, out) end,
+			})
+		]],
+			{ float, out }
+		)
+
+		pcall(child.cmd, "q")
+
+		expect_exited()
+		Helpers.expect.equality(vim.fn.readfile(out), { "true" })
+	end)
+
 	for _, quit in ipairs({ ":silent quit<CR>", ':q " comment<CR>' }) do
 		it(string.format("warns about remaining arguments on %s", quit), function()
 			child.cmd("args README.md Makefile")
 			local ok, err = pcall(child.type_keys, quit)
 			Helpers.expect.equality(ok, false)
 			Helpers.expect.equality(tostring(err):find("E173: 1 more file to edit", 1, true) ~= nil, true)
+		end)
+	end
+
+	for _, case in ipairs({
+		{ typed = "silent! q", expected = "silent! qall" },
+		{ typed = 'confirm quit " comment', expected = "confirm qall" },
+	}) do
+		it(string.format("keeps the modifiers when rewriting :%s", case.typed), function()
+			local rewritten = vim.fn.tempname()
+			child.cmd(string.format("autocmd CmdlineLeave : call writefile([getcmdline()], %q)", rewritten))
+			pcall(child.type_keys, ":" .. case.typed .. "<CR>")
+			Helpers.expect.equality(vim.fn.readfile(rewritten), { case.expected })
 		end)
 	end
 
