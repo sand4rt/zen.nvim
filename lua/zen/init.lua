@@ -1317,6 +1317,8 @@ local function setup(options)
 	vim.api.nvim_create_autocmd("SafeState", {
 		group = group,
 		callback = function()
+			-- QuitPre doesn't reset it when :noautocmd suppressed it
+			quit_all = false
 			if pending and vim.api.nvim_buf_is_valid(pending.buf) and vim.bo[pending.buf].bufhidden == "unload" then
 				vim.bo[pending.buf].bufhidden = pending.hidden
 			end

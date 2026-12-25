@@ -169,6 +169,18 @@ describe("quit", function()
 		end)
 	end
 
+	it("still rejects <Cmd>quit after a rejected :noautocmd q", function()
+		child.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+		pcall(child.type_keys, ":noautocmd q<CR>")
+		local layout = child.fn.winlayout()
+
+		local ok, err = pcall(child.type_keys, "<Cmd>quit<CR>")
+
+		Helpers.expect.equality(ok, false)
+		Helpers.expect.equality(tostring(err):find("No write since last change", 1, true) ~= nil, true)
+		Helpers.expect.equality(child.fn.winlayout(), layout)
+	end)
+
 	it("quits immediately after visiting the last argument and going back", function()
 		child.cmd("args README.md Makefile")
 		child.cmd("last")
