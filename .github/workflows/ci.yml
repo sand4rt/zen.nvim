@@ -18,6 +18,10 @@ jobs:
         with:
           name: devenv
 
-      - run: nix profile install nixpkgs#devenv nixpkgs#neovim
+      # Use the same nixpkgs revision as devenv.lock: the floating registry can
+      # contain a devenv dependency set that no longer builds together.
+      - run: |
+          nixpkgs_rev=$(jq -r '.nodes["nixpkgs-src"].locked.rev' devenv.lock)
+          nix profile install "github:NixOS/nixpkgs/$nixpkgs_rev#devenv" nixpkgs#neovim
 
       - run: devenv test
